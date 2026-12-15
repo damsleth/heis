@@ -417,9 +417,11 @@ function Format-AbrRefusal {
     param([string] $Text)
     $msg = "Admin By Request refused: $Text"
     if ($Text -match '(?i)intune') {
-        $msg += "`n`nABR asks its own service, not this machine, and that can lag behind Company" +
-                "`nPortal showing the device as compliant. Sync in Company Portal, wait a few" +
-                "`nminutes and try again; if it persists, ABR's admin can see why in its audit log."
+        # Seen on a Cloud PC: Intune and Entra both said compliant for over an
+        # hour while ABR kept refusing, and a restart was what cleared it.
+        $msg += "`n`nABR can keep refusing after Company Portal says the device is compliant." +
+                "`nIf Company Portal is green, restart the machine and try again - that is" +
+                "`nwhat cleared it before. ABR's admin can see why in its audit log."
     }
     return $msg
 }
