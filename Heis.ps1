@@ -405,7 +405,8 @@ function Get-AbrMessage {
         $_.Exe -eq 'AdminByRequest' -and $_.Title -notmatch '^\d{1,2}:\d{2}:\d{2}$'
     } | ForEach-Object {
         $text = @(Get-Controls -Hwnd $_.Hwnd |
-            Where-Object { $_.Class -notmatch 'BUTTON' -and $_.Text -and $_.Text.Trim() } |
+            # The refusal's "PIN code" link is a label too, and comes first.
+            Where-Object { $_.Class -notmatch 'BUTTON' -and $_.Text -and $_.Text.Trim() -notmatch '^(PIN[ -]?(code|kode)|)$' } |
             ForEach-Object { $_.Text.Trim() })
         if ($text) { [pscustomobject]@{ Hwnd = $_.Hwnd; Title = $_.Title; Text = ($text -join ' - ') } }
     }
