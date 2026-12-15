@@ -390,6 +390,39 @@ $script:AbrDialogs = @(
     @{ Title = 'Admin By Request';         Buttons = @('OK', 'Yes', 'Ja', 'Close', 'Lukk') }
 )
 
+# ABR refuses with a dialog, not an exit code: "Access denied" plus a reason
+# ("This device is not Intune compliant"), and an OK button that the table
+# above used to press without reading. The reason was gone before anyone saw
+# it, and the run ended 30 seconds later as "no countdown appeared".
+$script:AbrDenied  = '(?i)denied|refused|rejected|not allowed|nektet|avvist|ikke tillatt'
+$script:DeniedFile = Join-Path $script:StateDir 'denied.txt'
+
+# What every visible ABR window other than the countdown is saying: its title
+# and label texts. Found by process rather than by title, so a refusal still
+# gets read if its window is titled differently from the dialogs above.
+function Get-AbrMessage {
+    Get-Windows | Where-Object {
+        $_.Exe -eq 'AdminByRequest' -and $_.Title -notmatch '^\d{1,2}:\d{2}:\d{2}$'
+    } | ForEach-Object {
+        $text = @(Get-Controls -Hwnd $_.Hwnd |
+            Where-Object { $_.Class -notmatch 'BUTTON' -and $_.Text -and $_.Text.Trim() } |
+            ForEach-Object { $_.Text.Trim() })
+        if ($text) { [pscustomobject]@{ Hwnd = $_.Hwnd; Title = $_.Title; Text = ($text -join ' - ') } }
+    }
+}
+
+# The refusal as the user should read it, with a hint where we have one.
+function Format-AbrRefusal {
+    param([string] $Text)
+    $msg = "Admin By Request refused: $Text"
+    if ($Text -match '(?i)intune') {
+        $msg += "`n`nABR asks its own service, not this machine, and that can lag behind Company" +
+                "`nPortal showing the device as compliant. Sync in Company Portal, wait a few" +
+                "`nminutes and try again; if it persists, ABR's admin can see why in its audit log."
+    }
+    return $msg
+}
+
 # Answer whatever dialogs turn up until $Done says we are there.
 #
 # Driving the outcome rather than replaying one exact sequence, because the
@@ -402,9 +435,22 @@ function Invoke-DialogLoop {
 
     $deadline = (Get-Date).AddSeconds($Seconds)
     $pressed  = @{}
+    $script:AbrLastMessage = $null
 
     while ((Get-Date) -lt $deadline) {
         if (& $Done) { return $true }
+
+        # Read before pressing anything: pressing is what destroys the text.
+        # A refusal is dismissed rather than left up, because ABR with a
+        # dialog still open is how it gets wedged until a reboot (AGENTS.md).
+        foreach ($m in @(Get-AbrMessage)) {
+            $script:AbrLastMessage = $m
+            if ($m.Text -match $script:AbrDenied) {
+                $null = Press-Button -Hwnd $m.Hwnd -Captions @('OK', 'Close', 'Lukk')
+                Set-Content -LiteralPath $script:DeniedFile -Value $m.Text -Encoding UTF8 -ErrorAction SilentlyContinue
+                throw (Format-AbrRefusal $m.Text)
+            }
+        }
 
         foreach ($dialog in $script:AbrDialogs) {
             $w = Find-Window -Title $dialog.Title
@@ -425,7 +471,11 @@ function Invoke-Elevate {
     param([int] $Seconds)
 
     $abr = Get-AbrState
-    if ($abr.Active) { return "heisen g$($script:AA)r allerede - $($abr.Remaining) igjen" }
+    if ($abr.Active) {
+        Remove-Item -LiteralPath $script:DeniedFile -Force -ErrorAction SilentlyContinue
+        return "heisen g$($script:AA)r allerede - $($abr.Remaining) igjen"
+    }
+    New-Item -ItemType Directory -Path $script:StateDir -Force | Out-Null
 
     # Started in ABR's own folder. Left to inherit, ABR takes the relay's
     # working directory - %LOCALAPPDATA%\Heis - and its long-lived process
@@ -434,8 +484,12 @@ function Invoke-Elevate {
     Start-Process -FilePath $abrExe -ArgumentList '/Elevate' -WorkingDirectory (Split-Path -Parent $abrExe) | Out-Null
 
     if (-not (Invoke-DialogLoop -Seconds $Seconds -Done { [bool](Get-AbrCountdown) })) {
+        # Not a known refusal, but whatever ABR last said beats a bare timeout.
+        $m = $script:AbrLastMessage
+        if ($m) { throw "started Admin By Request but no countdown appeared. It said ($($m.Title)): $($m.Text)" }
         throw 'started Admin By Request but no countdown appeared'
     }
+    Remove-Item -LiteralPath $script:DeniedFile -Force -ErrorAction SilentlyContinue
     return "heisen er oppe - $((Get-AbrCountdown).Title) igjen"
 }
 
@@ -1208,6 +1262,18 @@ function Invoke-Doctor {
             "One that leaves a Confirm dialog unanswered wedges ABR until a reboot.")
     } else {
         New-Check 'other callers' ok 'no other scheduled task starts ABR /Elevate'
+    }
+
+    # Doctor never elevates, so it cannot ask ABR whether it would say yes, and
+    # nothing local and unprivileged knows what ABR's service will decide
+    # (Intune compliance included). The last refusal heis saw is the best
+    # signal there is. A warning, not a fail: it may be stale, and a fail would
+    # make the installer call a good install broken.
+    if (Test-Path -LiteralPath $script:DeniedFile) {
+        $when = (Get-Item -LiteralPath $script:DeniedFile).LastWriteTime.ToString('yyyy-MM-dd HH:mm')
+        $text = (Get-Content -LiteralPath $script:DeniedFile -Raw).Trim()
+        New-Check 'last elevation' warn ("refused $when - $text`n" +
+            "ABR may say yes by now; heis -Verify tries again.")
     }
 
     if ($hasDesktop) {

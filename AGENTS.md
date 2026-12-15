@@ -91,6 +91,13 @@ can rather than reporting it.
   broken") were wrong tests pressing the wrong button.
 - **`Press-Button` considers only BUTTON-class controls.** A substring match
   over every control will happily find "OK" inside a label and click nothing.
+- **Read an ABR dialog before pressing it.** A refusal is a plain `Admin By
+  Request` dialog with an OK button ("Access denied ... not Intune compliant").
+  The loop used to press OK on sight, which destroyed the reason, and the run
+  ended as "no countdown appeared". `Get-AbrMessage` reads label texts first,
+  matched by process rather than title. A refusal is still dismissed so ABR is
+  not left holding a dialog. It is recorded in `denied.txt` for `-Doctor`.
+  The whole-title rule above still applies to *pressing*.
 - **The in-session side ignores a `request.json` older than three minutes.**
   Without that, anything that starts the task (a person, a stale trigger)
   replays the last request and silently elevates.
